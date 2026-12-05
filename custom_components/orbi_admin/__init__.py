@@ -1,0 +1,99 @@
+"""Orbi Admin: manage Orbi router address reservations from Home Assistant."""
+
+from __future__ import annotations
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
+from .api import OrbiAdmin, OrbiError
+from .const import (
+    DOMAIN,
+    SERVICE_ADD_RESERVATIONS,
+    SERVICE_LIST_RESERVATIONS,
+    SERVICE_LIST_UNRESERVED,
+)
+
+ADD_SCHEMA = vol.Schema(
+    {
+        vol.Required("devices"): vol.All(
+            cv.ensure_list,
+            [
+                vol.Schema(
+                    {
+                        vol.Required("mac"): cv.string,
+                        vol.Required("ip"): cv.string,
+                        vol.Optional("name", default="device"): cv.string,
+                    }
+                )
+            ],
+        )
+    }
+)
+
+type OrbiConfigEntry = ConfigEntry[OrbiAdmin]
+
+
+def _client(hass: HomeAssistant) -> OrbiAdmin:
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        raise HomeAssistantError("Orbi Admin is not set up")
+    return entries[0].runtime_data
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool:
+    # Own cookie jar so the router session is not shared with other integrations.
+    session = async_create_clientsession(hass)
+    entry.runtime_data = OrbiAdmin(
+        session, entry.data[CONF_HOST], entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
+    )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_LIST_RESERVATIONS):
+
+        async def list_reservations(call: ServiceCall) -> ServiceResponse:
+            try:
+                rows = await _client(hass).async_get_reservations()
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            return {"reservations": [r.as_dict() for r in rows]}
+
+        async def list_unreserved(call: ServiceCall) -> ServiceResponse:
+            try:
+                rows = await _client(hass).async_get_unreserved_devices()
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            return {"devices": rows}
+
+        async def add_reservations(call: ServiceCall) -> ServiceResponse:
+            try:
+                results = await _client(hass).async_add_reservations(call.data["devices"])
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            return {"results": results}
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_LIST_RESERVATIONS, list_reservations, supports_response=SupportsResponse.ONLY
+        )
+        hass.services.async_register(
+            DOMAIN, SERVICE_LIST_UNRESERVED, list_unreserved, supports_response=SupportsResponse.ONLY
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_ADD_RESERVATIONS,
+            add_reservations,
+            schema=ADD_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool:
+    if len(hass.config_entries.async_loaded_entries(DOMAIN)) <= 1:
+        for svc in (SERVICE_LIST_RESERVATIONS, SERVICE_LIST_UNRESERVED, SERVICE_ADD_RESERVATIONS):
+            hass.services.async_remove(DOMAIN, svc)
+    return True

@@ -1,0 +1,280 @@
+"""Talks to the Orbi router's admin web pages (the same forms the browser uses)."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import re
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+
+import aiohttp
+
+from .const import MAX_NAME_LEN, PAGE_LAN, PAGE_RESERV_ADD
+
+MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
+IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+class OrbiError(Exception):
+    """Generic Orbi failure."""
+
+
+class OrbiAuthError(OrbiError):
+    """Wrong username or password."""
+
+
+class OrbiBusyError(OrbiError):
+    """Another admin is signed in, or the router returned a page we did not expect."""
+
+
+@dataclass
+class Reservation:
+    """One row of the Address Reservation table."""
+
+    ip: str
+    name: str
+    mac: str
+
+    def as_dict(self) -> dict:
+        return {"ip": self.ip, "name": self.name, "mac": self.mac}
+
+
+@dataclass
+class _Form:
+    action: str = ""
+    inputs: list[tuple[str, str, str, bool]] = field(default_factory=list)  # name, type, value, checked
+
+
+class _PageParser(HTMLParser):
+    """Collects forms, their inputs, and table rows (as lists of cell text)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.forms: list[_Form] = []
+        self.rows: list[list[str]] = []
+        self._in_title = False
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "title":
+            self._in_title = True
+        elif tag == "form":
+            self.forms.append(_Form(action=a.get("action", "")))
+        elif tag in ("input", "select", "textarea") and self.forms:
+            name = a.get("name")
+            if name:
+                self.forms[-1].inputs.append(
+                    (name, a.get("type", "text").lower(), a.get("value", ""), "checked" in a)
+                )
+        elif tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        elif tag in ("td", "th") and self._row is not None and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _parse(html: str) -> _PageParser:
+    p = _PageParser()
+    p.feed(html)
+    return p
+
+
+def normalize_mac(mac: str) -> str:
+    """Return MAC as AA:BB:CC:DD:EE:FF or raise ValueError."""
+    clean = re.sub(r"[^0-9A-Fa-f]", "", mac or "").upper()
+    if len(clean) != 12:
+        raise ValueError(f"Bad MAC address: {mac}")
+    return ":".join(clean[i : i + 2] for i in range(0, 12, 2))
+
+
+def clean_name(name: str) -> str:
+    """Router accepts printable ASCII only."""
+    ascii_only = "".join(ch for ch in (name or "") if 0x20 <= ord(ch) <= 0x7E).strip()
+    return ascii_only[:MAX_NAME_LEN] or "device"
+
+
+def _rows_to_reservations(rows: list[list[str]]) -> list[Reservation]:
+    """Rows look like ['', '1', '192.168.1.18', 'Name', 'AA:BB:...']."""
+    out: list[Reservation] = []
+    for row in rows:
+        cells = [c for c in row if c != ""]
+        if len(cells) < 3 or len(cells) > 5:
+            continue
+        ip = next((c for c in cells if IP_RE.match(c)), None)
+        mac = next((c.upper() for c in cells if MAC_RE.match(c.upper())), None)
+        if not ip or not mac:
+            continue
+        name_cells = [c for c in cells if c not in (ip,) and c.upper() != mac and not c.isdigit()]
+        out.append(Reservation(ip=ip, name=name_cells[0] if name_cells else "", mac=mac))
+    return out
+
+
+class OrbiAdmin:
+    """Async client for the Orbi admin pages, using HTTP basic sign-in."""
+
+    def __init__(self, session: aiohttp.ClientSession, host: str, username: str, password: str) -> None:
+        self._session = session
+        self._base = f"http://{host}/"
+        self._auth = aiohttp.BasicAuth(username, password)
+        self._lock = asyncio.Lock()
+
+    async def _request(self, method: str, path: str, data: dict | None = None) -> str:
+        url = self._base + path.lstrip("/")
+        try:
+            async with self._session.request(
+                method,
+                url,
+                auth=self._auth,
+                data=data,
+                timeout=aiohttp.ClientTimeout(total=30),
+                allow_redirects=True,
+            ) as resp:
+                if resp.status == 401:
+                    raise OrbiAuthError("Router rejected the username or password")
+                text = await resp.text(errors="replace")
+                if resp.status >= 400:
+                    raise OrbiError(f"Router answered {resp.status} for {path}")
+                return text
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise OrbiError(f"Could not reach the router: {err}") from err
+
+    async def _get_page(self, path: str, must_contain: str) -> _PageParser:
+        html = await self._request("GET", path)
+        if must_contain not in html:
+            # Orbi serves a generic index or a "someone else is signed in" page instead.
+            raise OrbiBusyError(
+                f"Router did not return {path} (another admin may be signed in, or the session is busy)"
+            )
+        return _parse(html)
+
+    async def async_test(self) -> None:
+        """Check sign-in works."""
+        async with self._lock:
+            await self._get_page(PAGE_LAN, "Address Reservation")
+
+    async def async_get_reservations(self) -> list[Reservation]:
+        async with self._lock:
+            page = await self._get_page(PAGE_LAN, "Address Reservation")
+        return _rows_to_reservations(page.rows)
+
+    async def async_get_unreserved_devices(self) -> list[dict]:
+        """Attached devices the router lists on the add page (those without a reservation)."""
+        async with self._lock:
+            page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
+        return [r.as_dict() for r in _rows_to_reservations(page.rows)]
+
+    async def _async_add_one(self, mac: str, ip: str, name: str) -> None:
+        page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
+        form = next((f for f in page.forms if "reserv.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("Reservation form not found on the add page")
+
+        data: dict[str, str] = {}
+        for name_, type_, value, checked in form.inputs:
+            if type_ in ("radio", "checkbox") and not checked:
+                continue
+            if type_ in ("button", "submit", "reset"):
+                continue
+            data[name_] = value
+
+        octets = ip.split(".")
+        data.update(
+            {
+                "rsv_ip1": octets[0],
+                "rsv_ip2": octets[1],
+                "rsv_ip3": octets[2],
+                "rsv_ip4": octets[3],
+                "rsv_ip": ip,
+                "rsv_mac": mac,
+                "macaddr": mac,
+                "dv_name": name,
+                "rsv_mode": "add",
+                "buttonHit": "apply",
+                "buttonValue": "Add",
+                "apply": "Add",
+            }
+        )
+        await self._request("POST", form.action, data=data)
+
+    async def async_add_reservations(self, devices: list[dict]) -> list[dict]:
+        """Add reservations one at a time, then re-read the table to confirm each one.
+
+        devices: [{"mac": "...", "ip": "192.168.1.x", "name": "..."}]
+        Returns one result dict per requested device.
+        """
+        results: list[dict] = []
+        async with self._lock:
+            page = await self._get_page(PAGE_LAN, "Address Reservation")
+            existing = _rows_to_reservations(page.rows)
+            add_page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
+            lan_ip = next(
+                (v for n, _t, v, _c in (add_page.forms[0].inputs if add_page.forms else []) if n == "lanIP"),
+                "192.168.1.1",
+            )
+            lan_net = ipaddress.ip_network(f"{lan_ip}/24", strict=False)
+            by_mac = {r.mac: r for r in existing}
+            by_ip = {r.ip: r for r in existing}
+
+            to_add: list[tuple[str, str, str]] = []
+            for dev in devices:
+                entry = {"mac": dev.get("mac"), "ip": dev.get("ip"), "name": dev.get("name")}
+                try:
+                    mac = normalize_mac(dev.get("mac", ""))
+                    ip = str(ipaddress.ip_address(dev.get("ip", "")))
+                except ValueError as err:
+                    results.append({**entry, "status": "error", "detail": str(err)})
+                    continue
+                name = clean_name(dev.get("name", ""))
+                entry.update({"mac": mac, "ip": ip, "name": name})
+                if ipaddress.ip_address(ip) not in lan_net or ip == lan_ip:
+                    results.append({**entry, "status": "skipped", "detail": f"{ip} is not usable on the main network ({lan_net})"})
+                elif mac in by_mac:
+                    results.append({**entry, "status": "skipped", "detail": f"already reserved at {by_mac[mac].ip}"})
+                elif ip in by_ip:
+                    results.append({**entry, "status": "error", "detail": f"{ip} is already reserved for {by_ip[ip].name} ({by_ip[ip].mac})"})
+                elif any(ip == a[1] for a in to_add):
+                    results.append({**entry, "status": "error", "detail": f"{ip} requested twice in this batch"})
+                else:
+                    to_add.append((mac, ip, name))
+                    results.append({**entry, "status": "pending"})
+
+            for mac, ip, name in to_add:
+                try:
+                    await self._async_add_one(mac, ip, name)
+                except OrbiError as err:
+                    for r in results:
+                        if r["mac"] == mac and r["status"] == "pending":
+                            r.update(status="error", detail=str(err))
+
+            if to_add:
+                await asyncio.sleep(5)
+                after = _rows_to_reservations((await self._get_page(PAGE_LAN, "Address Reservation")).rows)
+                after_by_mac = {r.mac: r for r in after}
+                for r in results:
+                    if r["status"] != "pending":
+                        continue
+                    got = after_by_mac.get(r["mac"])
+                    if got and got.ip == r["ip"]:
+                        r.update(status="added", detail="confirmed in reservation table")
+                    else:
+                        r.update(status="error", detail="router accepted the request but the reservation is not in the table")
+        return results

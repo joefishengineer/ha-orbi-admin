@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Orbi router sign-in",
+        "description": "Use the same address and password you use to open the Orbi admin page.",
+        "data": {
+          "host": "Router address",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Username or password was rejected.",
+      "cannot_connect": "Could not reach the router.",
+      "busy": "The router did not return its settings page. Sign out of the Orbi admin page in your browser and try again."
+    },
+    "abort": {
+      "already_configured": "This router is already set up."
+    }
+  },
+  "services": {
+    "list_reservations": {
+      "name": "List address reservations",
+      "description": "Read the router's Address Reservation table."
+    },
+    "list_unreserved_devices": {
+      "name": "List devices without a reservation",
+      "description": "Devices the router sees on the main network that have no reserved address."
+    },
+    "add_reservations": {
+      "name": "Add address reservations",
+      "description": "Reserve addresses for one or more devices, then confirm each one in the table. The router may drop the internet briefly while it applies the change.",
+      "fields": {
+        "devices": {
+          "name": "Devices",
+          "description": "List of objects with mac, ip and name."
+        }
+      }
+    }
+  }
+}

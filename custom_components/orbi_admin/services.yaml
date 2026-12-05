@@ -1,0 +1,9 @@
+list_reservations:
+list_unreserved_devices:
+add_reservations:
+  fields:
+    devices:
+      required: true
+      example: '[{"mac": "34:86:5D:FC:A7:F0", "ip": "192.168.1.60", "name": "Garage-Fridge-Controller"}]'
+      selector:
+        object:

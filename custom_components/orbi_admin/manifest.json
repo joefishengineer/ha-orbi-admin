@@ -1,0 +1,11 @@
+{
+  "domain": "orbi_admin",
+  "name": "Orbi Admin",
+  "codeowners": ["@joefishengineer"],
+  "config_flow": true,
+  "documentation": "https://github.com/joefishengineer/ha-orbi-admin",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}
