@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import aiohttp
+
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
@@ -48,7 +50,7 @@ def _client(hass: HomeAssistant) -> OrbiAdmin:
 
 async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool:
     # Own cookie jar so the router session is not shared with other integrations.
-    session = async_create_clientsession(hass)
+    session = async_create_clientsession(hass, cookie_jar=aiohttp.CookieJar(unsafe=True))
     entry.runtime_data = OrbiAdmin(
         session, entry.data[CONF_HOST], entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
     )

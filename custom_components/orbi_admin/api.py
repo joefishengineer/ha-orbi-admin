@@ -8,9 +8,13 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
+import logging
+
 import aiohttp
 
 from .const import MAX_NAME_LEN, PAGE_LAN, PAGE_RESERV_ADD
+
+_LOGGER = logging.getLogger(__name__)
 
 MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
@@ -139,23 +143,35 @@ class OrbiAdmin:
 
     async def _request(self, method: str, path: str, data: dict | None = None) -> str:
         url = self._base + path.lstrip("/")
-        try:
-            async with self._session.request(
-                method,
-                url,
-                auth=self._auth,
-                data=data,
-                timeout=aiohttp.ClientTimeout(total=30),
-                allow_redirects=True,
-            ) as resp:
-                if resp.status == 401:
-                    raise OrbiAuthError("Router rejected the username or password")
-                text = await resp.text(errors="replace")
-                if resp.status >= 400:
-                    raise OrbiError(f"Router answered {resp.status} for {path}")
-                return text
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            raise OrbiError(f"Could not reach the router: {err}") from err
+        # The Orbi often answers the first signed-in request with 401 and a session
+        # cookie (seen after a router restart); a second try with that cookie works,
+        # the same as a browser re-prompting. So retry once before giving up.
+        for attempt in (1, 2):
+            try:
+                async with self._session.request(
+                    method,
+                    url,
+                    auth=self._auth,
+                    data=data,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                    allow_redirects=True,
+                ) as resp:
+                    if resp.status == 401:
+                        _LOGGER.debug(
+                            "Orbi 401 on %s (try %s); cookies set: %s",
+                            path, attempt, list(resp.cookies.keys()),
+                        )
+                        if attempt == 1:
+                            await asyncio.sleep(1)
+                            continue
+                        raise OrbiAuthError("Router rejected the username or password")
+                    text = await resp.text(errors="replace")
+                    if resp.status >= 400:
+                        raise OrbiError(f"Router answered {resp.status} for {path}")
+                    return text
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                raise OrbiError(f"Could not reach the router: {err}") from err
+        raise OrbiAuthError("Router rejected the username or password")
 
     async def _get_page(self, path: str, must_contain: str) -> _PageParser:
         html = await self._request("GET", path)

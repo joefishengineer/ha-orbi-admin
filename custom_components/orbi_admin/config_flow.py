@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import aiohttp
+
 from typing import Any
 
 import voluptuous as vol
@@ -25,7 +27,7 @@ class OrbiAdminConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(user_input[CONF_HOST])
             self._abort_if_unique_id_configured()
             client = OrbiAdmin(
-                async_create_clientsession(self.hass),
+                async_create_clientsession(self.hass, cookie_jar=aiohttp.CookieJar(unsafe=True)),
                 user_input[CONF_HOST],
                 user_input[CONF_USERNAME],
                 user_input[CONF_PASSWORD],
