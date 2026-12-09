@@ -224,8 +224,10 @@ class OrbiAdmin:
                 "rsv_ip3": octets[2],
                 "rsv_ip4": octets[3],
                 "rsv_ip": ip,
-                "rsv_mac": mac,
-                "macaddr": mac,
+                # The router adds the colons itself: sending "48:E1:..." comes back as
+                # "Invalid MAC address 48::E:1::E9::..." (seen 2026-12-09).
+                "rsv_mac": mac.replace(":", "").lower(),
+                "macaddr": mac.lower(),
                 "dv_name": name,
                 "rsv_mode": "add",
                 "buttonHit": "apply",
