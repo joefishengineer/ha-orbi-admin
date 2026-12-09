@@ -175,6 +175,10 @@ class OrbiAdmin:
 
     async def _get_page(self, path: str, must_contain: str) -> _PageParser:
         html = await self._request("GET", path)
+        if "logged in from another device" in html:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
         if must_contain not in html:
             # Orbi serves a generic index or a "someone else is signed in" page instead.
             raise OrbiBusyError(
@@ -229,7 +233,19 @@ class OrbiAdmin:
                 "apply": "Add",
             }
         )
-        await self._request("POST", form.action, data=data)
+        _LOGGER.debug(
+            "Orbi add POST to %s with fields %s",
+            form.action.split("?")[0],
+            {k: v for k, v in data.items() if k not in ("reserved_macs", "reserved_ips", "reserved_devname")},
+        )
+        reply = await self._request("POST", form.action, data=data)
+        text = re.sub(r"<[^>]+>", " ", reply)
+        text = re.sub(r"id=[0-9a-fA-F]+", "id=<token>", re.sub(r"\s+", " ", text))
+        _LOGGER.debug("Orbi add reply (%s chars): %s", len(reply), text[:800])
+        if "logged in from another device" in reply:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
 
     async def async_add_reservations(self, devices: list[dict]) -> list[dict]:
         """Add reservations one at a time, then re-read the table to confirm each one.
