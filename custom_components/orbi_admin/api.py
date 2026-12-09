@@ -197,10 +197,17 @@ class OrbiAdmin:
         return _rows_to_reservations(page.rows)
 
     async def async_get_unreserved_devices(self) -> list[dict]:
-        """Attached devices the router lists on the add page (those without a reservation)."""
+        """Attached devices that have no reservation yet.
+
+        The add page lists every attached device, reserved or not (seen 2026-12-09:
+        the desk switch showed up after it was reserved), so subtract the
+        reservation table by MAC.
+        """
         async with self._lock:
             page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
-        return [r.as_dict() for r in _rows_to_reservations(page.rows)]
+            lan = await self._get_page(PAGE_LAN, "Address Reservation")
+        reserved = {r.mac for r in _rows_to_reservations(lan.rows)}
+        return [r.as_dict() for r in _rows_to_reservations(page.rows) if r.mac not in reserved]
 
     async def _async_add_one(self, mac: str, ip: str, name: str) -> None:
         page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
