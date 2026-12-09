@@ -7,7 +7,7 @@ import aiohttp
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
@@ -37,6 +37,8 @@ ADD_SCHEMA = vol.Schema(
         )
     }
 )
+
+PLATFORMS = [Platform.SWITCH]
 
 type OrbiConfigEntry = ConfigEntry[OrbiAdmin]
 
@@ -91,10 +93,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
             schema=ADD_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     if len(hass.config_entries.async_loaded_entries(DOMAIN)) <= 1:
         for svc in (SERVICE_LIST_RESERVATIONS, SERVICE_LIST_UNRESERVED, SERVICE_ADD_RESERVATIONS):
             hass.services.async_remove(DOMAIN, svc)

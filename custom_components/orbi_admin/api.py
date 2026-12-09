@@ -12,7 +12,7 @@ import logging
 
 import aiohttp
 
-from .const import MAX_NAME_LEN, PAGE_LAN, PAGE_RESERV_ADD
+from .const import MAX_NAME_LEN, PAGE_LAN, PAGE_RESERV_ADD, PAGE_WIRELESS, PAGE_WIRELESS_ADV
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +51,12 @@ class _Form:
 
 
 class _PageParser(HTMLParser):
-    """Collects forms, their inputs, and table rows (as lists of cell text)."""
+    """Collects forms, their inputs, and table rows (as lists of cell text).
+
+    Each input is (name, type, value, checked). For a <select>, type is "select"
+    and value is the option marked selected (or "" if none); disabled controls
+    are skipped, because a browser does not send them.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -61,6 +66,8 @@ class _PageParser(HTMLParser):
         self._in_title = False
         self._row: list[str] | None = None
         self._cell: list[str] | None = None
+        self._select: int | None = None
+        self._select_seen_option = False
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
@@ -68,18 +75,33 @@ class _PageParser(HTMLParser):
             self._in_title = True
         elif tag == "form":
             self.forms.append(_Form(action=a.get("action", "")))
-        elif tag in ("input", "select", "textarea") and self.forms:
+        elif tag in ("input", "textarea") and self.forms:
             name = a.get("name")
-            if name:
+            if name and "disabled" not in a:
                 self.forms[-1].inputs.append(
                     (name, a.get("type", "text").lower(), a.get("value", ""), "checked" in a)
                 )
+        elif tag == "select" and self.forms:
+            name = a.get("name")
+            self._select = None
+            if name and "disabled" not in a:
+                self.forms[-1].inputs.append((name, "select", "", False))
+                self._select = len(self.forms[-1].inputs) - 1
+                self._select_seen_option = False
+        elif tag == "option" and self.forms and self._select is not None:
+            # A browser sends the selected option, or the first one if none is marked.
+            n, t, v, c = self.forms[-1].inputs[self._select]
+            if "selected" in a or not self._select_seen_option:
+                self.forms[-1].inputs[self._select] = (n, t, a.get("value", ""), c or "selected" in a)
+            self._select_seen_option = True
         elif tag == "tr":
             self._row = []
         elif tag in ("td", "th") and self._row is not None:
             self._cell = []
 
     def handle_endtag(self, tag):
+        if tag == "select":
+            self._select = None
         if tag == "title":
             self._in_title = False
         elif tag in ("td", "th") and self._row is not None and self._cell is not None:
@@ -132,7 +154,115 @@ def _rows_to_reservations(rows: list[list[str]]) -> list[Reservation]:
     return out
 
 
-class OrbiAdmin:
+def _browser_fields(form: _Form) -> dict[str, str]:
+    """What a browser would post for this form as loaded: checked boxes only, no buttons."""
+    data: dict[str, str] = {}
+    for name, type_, value, checked in form.inputs:
+        if type_ in ("radio", "checkbox") and not checked:
+            continue
+        if type_ in ("button", "submit", "reset", "file"):
+            continue
+        data[name] = value
+    return data
+
+
+def _js_vars(html: str, name: str) -> list[str]:
+    """Values of `[var] <name> = "...";` in page order (the page sets 2.4 GHz first, then 5 GHz)."""
+    return re.findall(r"(?:var\s+)?\b" + re.escape(name) + r'\s*=\s*"([^"]*)"', html)
+
+
+class _WirelessMixin:
+    """5 GHz pairing helpers. The page HTML holds the Wi-Fi password, so never log it."""
+
+    # Basic -> Wireless (WLG_wireless2.htm -> wireless.cgi)
+    # The "Enable 5 GHz" box under "Enable AX" sets 5 GHz to Wi-Fi 6 (11axa) or Wi-Fi 5 (11ac).
+    # It does NOT turn the 5 GHz radio off (read from the page's checkData(), 2026-12-09).
+
+    async def _wireless_page(self) -> tuple[_PageParser, _Form]:
+        page = await self._get_page(PAGE_WIRELESS, "enable_5g_axmode")
+        form = next((f for f in page.forms if "wireless.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("Wireless settings form not found")
+        return page, form
+
+    async def async_get_5g_axmode(self) -> bool:
+        async with self._lock:
+            _page, form = await self._wireless_page()
+        values = {n: v for n, _t, v, _c in form.inputs}
+        return values.get("enable_5g_axmode_value") == "11axa"
+
+    async def async_set_5g_axmode(self, on: bool) -> None:
+        async with self._lock:
+            _page, form = await self._wireless_page()
+            hidden = {n: v for n, t, v, _c in form.inputs if t == "hidden"}
+            sec = hidden.get("security_type_2G", "")
+            if not sec or not hidden.get("enable_2g_axmode_value"):
+                raise OrbiError("Wireless page did not include its current settings; nothing was changed")
+            data = _browser_fields(form)
+            # Re-create what the page's own script fills in before it submits.
+            data["security_type"] = sec
+            data["w_channel"] = hidden.get("initChannel", "0") or "0"
+            data["h_channel"] = hidden.get("initHChannel", "")
+            data.pop("enable_2g_axmode", None)
+            data.pop("enable_5g_axmode", None)
+            if hidden.get("enable_2g_axmode_value") == "11axg":
+                data["enable_2g_axmode"] = "1"
+            if on:
+                data["enable_5g_axmode"] = "1"
+            data["enable_5g_axmode_value"] = "11axa" if on else "11ac"
+            data["password_changed"] = "0"
+            data.setdefault("authAlgm", "automatic")
+            data.setdefault("wepenc", "1")
+            if sec.startswith("WPA") and not any(
+                data.get(k) for k in ("wpa2_passphrase", "wpa_auto_passphrase", "wpa3_personal_passphrase", "wpa3_auto_passphrase")
+            ):
+                raise OrbiError("Could not read the current Wi-Fi password from the page; nothing was changed")
+            _LOGGER.info("Orbi: setting 5 GHz Wi-Fi 6 mode %s", "on" if on else "off")
+            await self._request("POST", form.action, data=data)
+
+    # Advanced -> Advanced Setup -> Wireless (WLG_adv_qca.htm -> wlg_adv.cgi)
+
+    async def _adv_page(self) -> tuple[str, _Form]:
+        html = await self._request("GET", PAGE_WIRELESS_ADV)
+        if "enable_bc_5g" not in html:
+            raise OrbiBusyError(f"Router did not return {PAGE_WIRELESS_ADV} (another admin may be signed in)")
+        page = _parse(html)
+        form = next((f for f in page.forms if "wlg_adv.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("Advanced wireless form not found")
+        return html, form
+
+    async def async_get_5g_broadcast(self) -> bool:
+        async with self._lock:
+            _html, form = await self._adv_page()
+        return any(n == "enable_bc_5g" and c for n, _t, _v, c in form.inputs)
+
+    async def async_set_5g_broadcast(self, on: bool) -> None:
+        async with self._lock:
+            html, form = await self._adv_page()
+            preamble = _js_vars(html, "preamble")
+            tpc = _js_vars(html, "tpc")
+            daisy = _js_vars(html, "daisy")
+            if len(preamble) < 2 or len(tpc) < 2 or not daisy:
+                raise OrbiError("Advanced wireless page did not include its current settings; nothing was changed")
+            data = _browser_fields(form)
+            # The page's loadSettings() picks these from script values, not from the HTML.
+            pre_map = {"auto": "automatic", "long": "Long Preamble", "short": "Short Preamble"}
+            data["set_preamble_2g"] = pre_map.get(preamble[0], "automatic")
+            data["set_preamble_5g"] = pre_map.get(preamble[1], "automatic")
+            data["set_tpc_2g"] = tpc[0]
+            data["set_tpc_5g"] = tpc[1]
+            data.pop("daisy_chain", None)
+            if daisy[0] == "1":
+                data["daisy_chain"] = "1"
+            data.pop("enable_bc_5g", None)
+            if on:
+                data["enable_bc_5g"] = "ssid_5G_bc"
+            _LOGGER.info("Orbi: setting 5 GHz name broadcast %s", "on" if on else "off")
+            await self._request("POST", form.action, data=data)
+
+
+class OrbiAdmin(_WirelessMixin):
     """Async client for the Orbi admin pages, using HTTP basic sign-in."""
 
     def __init__(self, session: aiohttp.ClientSession, host: str, username: str, password: str) -> None:
@@ -319,3 +449,4 @@ class OrbiAdmin:
                     else:
                         r.update(status="error", detail="router accepted the request but the reservation is not in the table")
         return results
+

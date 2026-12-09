@@ -1,5 +1,7 @@
 """Constants for Orbi Admin."""
 
+from datetime import timedelta
+
 DOMAIN = "orbi_admin"
 
 DEFAULT_HOST = "192.168.1.1"
@@ -13,3 +15,9 @@ PAGE_LAN = "LAN_lan.htm"
 PAGE_RESERV_ADD = "LAN_reserv_add.htm"
 
 MAX_NAME_LEN = 31
+
+PAGE_WIRELESS = "WLG_wireless2.htm"
+PAGE_WIRELESS_ADV = "WLG_adv_qca.htm"
+
+# How long a 5G pairing switch stays off before it turns itself back on.
+RESTORE_AFTER = timedelta(minutes=10)
