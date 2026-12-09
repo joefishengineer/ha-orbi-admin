@@ -153,7 +153,7 @@ class OrbiAdmin:
                     url,
                     auth=self._auth,
                     data=data,
-                    timeout=aiohttp.ClientTimeout(total=30),
+                    timeout=aiohttp.ClientTimeout(total=150),  # the add-reservation page can take over a minute
                     allow_redirects=True,
                 ) as resp:
                     if resp.status == 401:
