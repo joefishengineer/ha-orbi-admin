@@ -573,7 +573,8 @@ class OrbiAdmin(_WirelessMixin):
             if not data.get(k):
                 data[k] = v
         octets = row.ip.split(".")
-        page_mac = re.sub(r"[:-]", "", data.get("rsv_mac", "")) or row.mac.replace(":", "")
+        filled_mac_display = data.get("rsv_mac", "")
+        page_mac = re.sub(r"[:-]", "", filled_mac_display) or row.mac.replace(":", "")
         data.update(
             {
                 "rsv_ip1": octets[0],
@@ -590,6 +591,14 @@ class OrbiAdmin(_WirelessMixin):
         )
         if not data.get("rsv_mode"):
             data["rsv_mode"] = "edit"
+        # The page's own load script copies the row into orig_* (the router finds the row by them);
+        # seen blank in our read on 2026-12-10, so fill them from the row being edited.
+        if not data.get("orig_rsv_ip"):
+            data["orig_rsv_ip"] = row.ip
+        if not data.get("orig_rsv_mac"):
+            data["orig_rsv_mac"] = filled_mac_display or row.mac
+        if not data.get("orig_dv_name"):
+            data["orig_dv_name"] = row.name
         reply = await self._request("POST", edit.action, data=data)
         if "logged in from another device" in reply:
             raise OrbiBusyError(
