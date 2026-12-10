@@ -478,13 +478,23 @@ class OrbiAdmin(_WirelessMixin):
         idx = next((i for i, r in enumerate(rows) if r.mac == mac), None)
         if idx is None:
             raise OrbiError(f"{mac} has no reservation; nothing was changed")
+        # As the browser sends it (read from the page 2026-12-10): the Edit submit button runs
+        # buttonClick(this,'Edit'), which sets buttonHit = button name and buttonValue = 'Edit',
+        # and the browser adds the pressed button itself (Edit=Edit).
         data = _browser_fields(form)
         data["ruleSelect"] = radios[idx]
-        data["select"] = radios[idx]
         data["buttonHit"] = "Edit"
-        data["buttonValue"] = "edit"
-        await self._request("POST", form.action, data=data)
-        page = await self._get_page(PAGE_RESERV_EDIT, "rsv_mac")
+        data["buttonValue"] = "Edit"
+        data["Edit"] = "Edit"
+        reply = await self._request("POST", form.action, data=data)
+        if "logged in from another device" in reply:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
+        if "rsv_mac" in reply and "reserv.cgi" in reply:
+            page = _parse(reply)
+        else:
+            page = await self._get_page(PAGE_RESERV_EDIT, "rsv_mac")
         edit = next((f for f in page.forms if "reserv.cgi" in f.action), None)
         if edit is None:
             raise OrbiBusyError("Reservation edit form not found")
@@ -511,8 +521,11 @@ class OrbiAdmin(_WirelessMixin):
         _page, edit, info = await self._open_edit_page(row.mac)
         if dry_run:
             return info
+        # The page's checkData() fills rsv_ip and strips ':' and '-' from rsv_mac; Apply runs
+        # buttonClick(this,'Apply'). rsv_mode and the orig_* fields keep the values the page loaded.
         data = _browser_fields(edit)
         octets = row.ip.split(".")
+        page_mac = re.sub(r"[:-]", "", data.get("rsv_mac", "")) or row.mac.replace(":", "")
         data.update(
             {
                 "rsv_ip1": octets[0],
@@ -520,14 +533,15 @@ class OrbiAdmin(_WirelessMixin):
                 "rsv_ip3": octets[2],
                 "rsv_ip4": octets[3],
                 "rsv_ip": row.ip,
-                "rsv_mac": row.mac.replace(":", "").lower(),
+                "rsv_mac": page_mac,
                 "dv_name": name,
-                "rsv_mode": "edit",
-                "buttonHit": "apply",
+                "buttonHit": "Apply",
                 "buttonValue": "Apply",
-                "apply": "Apply",
+                "Apply": "Apply",
             }
         )
+        if not data.get("rsv_mode"):
+            data["rsv_mode"] = "edit"
         reply = await self._request("POST", edit.action, data=data)
         if "logged in from another device" in reply:
             raise OrbiBusyError(
