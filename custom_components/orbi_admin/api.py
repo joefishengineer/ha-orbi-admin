@@ -173,6 +173,16 @@ def _browser_fields(form: _Form) -> dict[str, str]:
     return data
 
 
+def _js_assignments(html: str) -> dict[str, str]:
+    """`<x>.NAME.value = "..."` and `var NAME = "..."` assignments in the page's scripts (first wins)."""
+    out: dict[str, str] = {}
+    for m in re.finditer(r"\.(\w+)\.value\s*=\s*[\"']([^\"'\n]*)[\"']", html):
+        out.setdefault(m.group(1), m.group(2))
+    for m in re.finditer(r"\bvar\s+(\w+)\s*=\s*[\"']([^\"'\n]*)[\"']", html):
+        out.setdefault(m.group(1), m.group(2))
+    return out
+
+
 def _js_vars(html: str, name: str) -> list[str]:
     """Values of `[var] <name> = "...";` in page order (the page sets 2.4 GHz first, then 5 GHz)."""
     return re.findall(r"(?:var\s+)?\b" + re.escape(name) + r'\s*=\s*"([^"]*)"', html)
@@ -492,13 +502,23 @@ class OrbiAdmin(_WirelessMixin):
                 "Another device is signed in to the router admin page; sign out there and try again"
             )
         if "rsv_mac" in reply and "reserv.cgi" in reply:
-            page = _parse(reply)
+            html = reply
         else:
-            page = await self._get_page(PAGE_RESERV_EDIT, "rsv_mac")
+            html = await self._request("GET", PAGE_RESERV_EDIT)
+            if "rsv_mac" not in html:
+                raise OrbiBusyError(
+                    f"Router did not return {PAGE_RESERV_EDIT} (another admin may be signed in, or the session is busy)"
+                )
+        page = _parse(html)
         edit = next((f for f in page.forms if "reserv.cgi" in f.action), None)
         if edit is None:
             raise OrbiBusyError("Reservation edit form not found")
         values = {n: v for n, _t, v, _c in edit.inputs}
+        # The page may fill its fields from script on load instead of value="..." attributes.
+        script_values = _js_assignments(html)
+        for k, v in script_values.items():
+            if k in values and not values[k]:
+                values[k] = v
         try:
             orig = normalize_mac(values.get("orig_rsv_mac", "") or values.get("rsv_mac", ""))
         except ValueError:
@@ -509,21 +529,36 @@ class OrbiAdmin(_WirelessMixin):
             "orig_rsv_mac": orig,
             "orig_rsv_ip": values.get("orig_rsv_ip", ""),
             "orig_dv_name": values.get("orig_dv_name", ""),
+            "rsv_mode": values.get("rsv_mode", ""),
             "edit_fields": sorted(values),
         }
         if orig != mac:
+            seen = {k: v for k, v in script_values.items() if "pass" not in k.lower()}
+            macs = sorted(set(m.upper() for m in re.findall(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}", html)))[:5]
             raise OrbiError(
-                f"Edit page opened for {orig or 'an unknown device'} instead of {mac}; nothing was changed"
+                f"Edit page opened for {orig or 'an unknown device'} instead of {mac}; nothing was changed. "
+                f"Page: {len(html)} chars, title {page.title.strip()!r}, field values "
+                f"{ {k: v for k, v in values.items() if v and k not in ('reserved_ips', 'reserved_macs', 'reserved_devname')} }, "
+                f"script values {dict(list(seen.items())[:25])}, MACs on page {macs}"
             )
+        info["_filled"] = {k: v for k, v in values.items() if v}
         return page, edit, info
 
     async def _async_rename_one(self, row: Reservation, name: str, dry_run: bool) -> dict:
         _page, edit, info = await self._open_edit_page(row.mac)
+        filled = info.pop("_filled", {})
         if dry_run:
+            info["field_values"] = {
+                k: v for k, v in filled.items() if k not in ("reserved_ips", "reserved_macs", "reserved_devname")
+            }
             return info
+        info["_filled"] = filled
         # The page's checkData() fills rsv_ip and strips ':' and '-' from rsv_mac; Apply runs
         # buttonClick(this,'Apply'). rsv_mode and the orig_* fields keep the values the page loaded.
         data = _browser_fields(edit)
+        for k, v in info.pop("_filled", {}).items():
+            if not data.get(k):
+                data[k] = v
         octets = row.ip.split(".")
         page_mac = re.sub(r"[:-]", "", data.get("rsv_mac", "")) or row.mac.replace(":", "")
         data.update(
