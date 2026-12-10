@@ -128,6 +128,7 @@ class _PageParser(HTMLParser):
 def _parse(html: str) -> _PageParser:
     p = _PageParser()
     p.feed(html)
+    p.raw = html
     return p
 
 
@@ -493,10 +494,21 @@ class OrbiAdmin(_WirelessMixin):
         # and the browser adds the pressed button itself (Edit=Edit).
         data = _browser_fields(form)
         data["ruleSelect"] = radios[idx]
+        # Hidden "select" holds the chosen row; the radio's onclick sets it in the browser.
+        data["select"] = radios[idx]
         data["buttonHit"] = "Edit"
         data["buttonValue"] = "Edit"
         data["Edit"] = "Edit"
+        lan_html = getattr(lan, "raw", "")
+        radio_tag = ""
+        m = re.search(r"<input[^>]*name=[\"']?ruleSelect[^>]*>", lan_html, re.I)
+        if m:
+            radio_tag = re.sub(r"id=[0-9a-fA-F]+", "id=<t>", m.group(0))[:300]
         reply = await self._request("POST", form.action, data=data)
+        reply_note = f"POST reply {len(reply)} chars, title {_parse(reply).title.strip()!r}, " + (
+            "has edit form" if ("rsv_mac" in reply and "reserv.cgi" in reply) else
+            "snippet " + re.sub(r"id=[0-9a-fA-F]+", "id=<t>", re.sub(r"\s+", " ", reply))[:400]
+        )
         if "logged in from another device" in reply:
             raise OrbiBusyError(
                 "Another device is signed in to the router admin page; sign out there and try again"
@@ -539,7 +551,8 @@ class OrbiAdmin(_WirelessMixin):
                 f"Edit page opened for {orig or 'an unknown device'} instead of {mac}; nothing was changed. "
                 f"Page: {len(html)} chars, title {page.title.strip()!r}, field values "
                 f"{ {k: v for k, v in values.items() if v and k not in ('reserved_ips', 'reserved_macs', 'reserved_devname')} }, "
-                f"script values {dict(list(seen.items())[:25])}, MACs on page {macs}"
+                f"script values {dict(list(seen.items())[:25])}, MACs on page {macs}. "
+                f"Row radio: {radio_tag!r}. {reply_note}"
             )
         info["_filled"] = {k: v for k, v in values.items() if v}
         return page, edit, info
