@@ -19,6 +19,7 @@ from .const import (
     SERVICE_ADD_RESERVATIONS,
     SERVICE_LIST_RESERVATIONS,
     SERVICE_LIST_UNRESERVED,
+    SERVICE_RENAME_RESERVATIONS,
 )
 
 ADD_SCHEMA = vol.Schema(
@@ -35,6 +36,16 @@ ADD_SCHEMA = vol.Schema(
                 )
             ],
         )
+    }
+)
+
+RENAME_SCHEMA = vol.Schema(
+    {
+        vol.Required("devices"): vol.All(
+            cv.ensure_list,
+            [vol.Schema({vol.Required("mac"): cv.string, vol.Required("name"): cv.string})],
+        ),
+        vol.Optional("dry_run", default=False): cv.boolean,
     }
 )
 
@@ -80,6 +91,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
                 raise HomeAssistantError(str(err)) from err
             return {"results": results}
 
+        async def rename_reservations(call: ServiceCall) -> ServiceResponse:
+            try:
+                results = await _client(hass).async_rename_reservations(
+                    call.data["devices"], call.data["dry_run"]
+                )
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            return {"results": results}
+
         hass.services.async_register(
             DOMAIN, SERVICE_LIST_RESERVATIONS, list_reservations, supports_response=SupportsResponse.ONLY
         )
@@ -93,6 +113,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
             schema=ADD_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_RENAME_RESERVATIONS,
+            rename_reservations,
+            schema=RENAME_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -101,6 +128,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> boo
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     if len(hass.config_entries.async_loaded_entries(DOMAIN)) <= 1:
-        for svc in (SERVICE_LIST_RESERVATIONS, SERVICE_LIST_UNRESERVED, SERVICE_ADD_RESERVATIONS):
+        for svc in (
+            SERVICE_LIST_RESERVATIONS,
+            SERVICE_LIST_UNRESERVED,
+            SERVICE_ADD_RESERVATIONS,
+            SERVICE_RENAME_RESERVATIONS,
+        ):
             hass.services.async_remove(DOMAIN, svc)
     return True

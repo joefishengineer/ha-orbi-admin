@@ -12,7 +12,14 @@ import logging
 
 import aiohttp
 
-from .const import MAX_NAME_LEN, PAGE_LAN, PAGE_RESERV_ADD, PAGE_WIRELESS, PAGE_WIRELESS_ADV
+from .const import (
+    MAX_NAME_LEN,
+    PAGE_LAN,
+    PAGE_RESERV_ADD,
+    PAGE_RESERV_EDIT,
+    PAGE_WIRELESS,
+    PAGE_WIRELESS_ADV,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -448,5 +455,149 @@ class OrbiAdmin(_WirelessMixin):
                         r.update(status="added", detail="confirmed in reservation table")
                     else:
                         r.update(status="error", detail="router accepted the request but the reservation is not in the table")
+        return results
+
+    # ---- Rename (edit) existing reservations -------------------------------------------
+    # Flow, as the browser does it: on LAN_lan.htm pick the row's "ruleSelect" radio and
+    # press Edit (posts lan.cgi), which opens LAN_reserv_edit.htm for that row; change
+    # "Device name" and Apply (posts reserv.cgi with rsv_mode=edit).
+    # The edit page carries orig_rsv_mac; nothing is posted to reserv.cgi unless it matches
+    # the MAC we asked for.
+
+    async def _open_edit_page(self, mac: str) -> tuple[_PageParser, _Form, dict]:
+        lan = await self._get_page(PAGE_LAN, "Address Reservation")
+        form = next((f for f in lan.forms if "lan.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("LAN setup form not found")
+        radios = [v for n, t, v, _c in form.inputs if n == "ruleSelect" and t == "radio"]
+        rows = _rows_to_reservations(lan.rows)
+        if len(radios) != len(rows):
+            raise OrbiError(
+                f"Reservation table has {len(rows)} rows but {len(radios)} row buttons; nothing was changed"
+            )
+        idx = next((i for i, r in enumerate(rows) if r.mac == mac), None)
+        if idx is None:
+            raise OrbiError(f"{mac} has no reservation; nothing was changed")
+        data = _browser_fields(form)
+        data["ruleSelect"] = radios[idx]
+        data["select"] = radios[idx]
+        data["buttonHit"] = "Edit"
+        data["buttonValue"] = "edit"
+        await self._request("POST", form.action, data=data)
+        page = await self._get_page(PAGE_RESERV_EDIT, "rsv_mac")
+        edit = next((f for f in page.forms if "reserv.cgi" in f.action), None)
+        if edit is None:
+            raise OrbiBusyError("Reservation edit form not found")
+        values = {n: v for n, _t, v, _c in edit.inputs}
+        try:
+            orig = normalize_mac(values.get("orig_rsv_mac", "") or values.get("rsv_mac", ""))
+        except ValueError:
+            orig = ""
+        info = {
+            "row": idx,
+            "radio_value": radios[idx],
+            "orig_rsv_mac": orig,
+            "orig_rsv_ip": values.get("orig_rsv_ip", ""),
+            "orig_dv_name": values.get("orig_dv_name", ""),
+            "edit_fields": sorted(values),
+        }
+        if orig != mac:
+            raise OrbiError(
+                f"Edit page opened for {orig or 'an unknown device'} instead of {mac}; nothing was changed"
+            )
+        return page, edit, info
+
+    async def _async_rename_one(self, row: Reservation, name: str, dry_run: bool) -> dict:
+        _page, edit, info = await self._open_edit_page(row.mac)
+        if dry_run:
+            return info
+        data = _browser_fields(edit)
+        octets = row.ip.split(".")
+        data.update(
+            {
+                "rsv_ip1": octets[0],
+                "rsv_ip2": octets[1],
+                "rsv_ip3": octets[2],
+                "rsv_ip4": octets[3],
+                "rsv_ip": row.ip,
+                "rsv_mac": row.mac.replace(":", "").lower(),
+                "dv_name": name,
+                "rsv_mode": "edit",
+                "buttonHit": "apply",
+                "buttonValue": "Apply",
+                "apply": "Apply",
+            }
+        )
+        reply = await self._request("POST", edit.action, data=data)
+        if "logged in from another device" in reply:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
+        return info
+
+    async def async_rename_reservations(self, devices: list[dict], dry_run: bool = False) -> list[dict]:
+        """Change the device name of existing reservations; address and MAC stay the same.
+
+        devices: [{"mac": "...", "name": "..."}]
+        dry_run: open the edit page for the first device only and report what it shows;
+        nothing is saved.
+        """
+        results: list[dict] = []
+        async with self._lock:
+            existing = {
+                r.mac: r
+                for r in _rows_to_reservations((await self._get_page(PAGE_LAN, "Address Reservation")).rows)
+            }
+            todo: list[tuple[Reservation, str]] = []
+            for dev in devices:
+                entry = {"mac": dev.get("mac"), "name": dev.get("name")}
+                try:
+                    mac = normalize_mac(dev.get("mac", ""))
+                except ValueError as err:
+                    results.append({**entry, "status": "error", "detail": str(err)})
+                    continue
+                name = clean_name(dev.get("name", ""))
+                entry.update({"mac": mac, "name": name})
+                row = existing.get(mac)
+                if row is None:
+                    results.append({**entry, "status": "error", "detail": "no reservation for this MAC"})
+                elif row.name == name:
+                    results.append({**entry, "ip": row.ip, "status": "skipped", "detail": "name already matches"})
+                else:
+                    todo.append((row, name))
+                    results.append({**entry, "ip": row.ip, "old_name": row.name, "status": "pending"})
+
+            if dry_run:
+                todo = todo[:1]
+            for row, name in todo:
+                r = next(x for x in results if x["mac"] == row.mac and x["status"] == "pending")
+                try:
+                    info = await self._async_rename_one(row, name, dry_run)
+                    r["edit_page"] = info
+                    if dry_run:
+                        r.update(status="dry_run", detail="edit page opened and matched; nothing saved")
+                except OrbiError as err:
+                    r.update(status="error", detail=str(err))
+                    break  # stop at the first problem
+
+            if not dry_run and any(r["status"] == "pending" for r in results):
+                await asyncio.sleep(5)
+                after = {
+                    r.mac: r
+                    for r in _rows_to_reservations((await self._get_page(PAGE_LAN, "Address Reservation")).rows)
+                }
+                for r in results:
+                    if r["status"] != "pending":
+                        continue
+                    got = after.get(r["mac"])
+                    if got and got.name == r["name"] and got.ip == r["ip"]:
+                        r.update(status="renamed", detail="confirmed in reservation table")
+                    elif got and got.name == r["name"]:
+                        r.update(status="error", detail=f"name changed but address is now {got.ip}")
+                    else:
+                        r.update(status="error", detail="router accepted the request but the name did not change")
+            for r in results:
+                if r["status"] == "pending":
+                    r.update(status="not_run", detail="stopped after an earlier error" if not dry_run else "dry run covers the first device only")
         return results
 

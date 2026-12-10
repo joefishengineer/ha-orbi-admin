@@ -7,3 +7,15 @@ add_reservations:
       example: '[{"mac": "34:86:5D:FC:A7:F0", "ip": "192.168.1.60", "name": "Garage-Fridge-Controller"}]'
       selector:
         object:
+rename_reservations:
+  fields:
+    devices:
+      required: true
+      example: '[{"mac": "48:E1:E9:15:F0:20", "name": "Garland"}]'
+      selector:
+        object:
+    dry_run:
+      required: false
+      default: false
+      selector:
+        boolean:

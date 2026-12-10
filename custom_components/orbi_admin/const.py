@@ -10,9 +10,11 @@ DEFAULT_USERNAME = "admin"
 SERVICE_LIST_RESERVATIONS = "list_reservations"
 SERVICE_LIST_UNRESERVED = "list_unreserved_devices"
 SERVICE_ADD_RESERVATIONS = "add_reservations"
+SERVICE_RENAME_RESERVATIONS = "rename_reservations"
 
 PAGE_LAN = "LAN_lan.htm"
 PAGE_RESERV_ADD = "LAN_reserv_add.htm"
+PAGE_RESERV_EDIT = "LAN_reserv_edit.htm"
 
 MAX_NAME_LEN = 31
 

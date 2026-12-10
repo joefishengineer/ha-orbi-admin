@@ -38,6 +38,20 @@
           "description": "List of objects with mac, ip and name."
         }
       }
+    },
+    "rename_reservations": {
+      "name": "Rename address reservations",
+      "description": "Change the device name on existing reservations (address and MAC stay the same), then confirm each one in the table. Stops at the first problem. The router may drop the internet briefly while it applies each change.",
+      "fields": {
+        "devices": {
+          "name": "Devices",
+          "description": "List of objects with mac and the new name."
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Open the edit page for the first device and report what it shows. Nothing is saved."
+        }
+      }
     }
   }
 }

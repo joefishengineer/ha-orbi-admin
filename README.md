@@ -6,6 +6,7 @@ Home Assistant custom integration that manages NETGEAR Orbi address reservations
 - `orbi_admin.list_reservations` – returns the reservation table.
 - `orbi_admin.list_unreserved_devices` – devices on the main network with no reservation.
 - `orbi_admin.add_reservations` – add a batch: `devices: [{mac, ip, name}]`. Skips devices already reserved, refuses addresses already taken or outside the main network, then re-reads the table to confirm each one.
+- `orbi_admin.rename_reservations` – change the name on existing reservations: `devices: [{mac, name}]`. Address and MAC stay the same. Stops at the first problem, then re-reads the table to confirm. `dry_run: true` opens the edit page for the first device only and saves nothing.
 
 ## Notes
 - The Orbi allows one admin sign-in at a time and times out idle sessions. If the router says it is busy, close the Orbi admin page in your browser.
