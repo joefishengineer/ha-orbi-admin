@@ -19,6 +19,7 @@ from .const import (
     SERVICE_ADD_RESERVATIONS,
     SERVICE_LIST_RESERVATIONS,
     SERVICE_LIST_UNRESERVED,
+    SERVICE_ADD_PAGE_STATE,
     SERVICE_RENAME_RESERVATIONS,
 )
 
@@ -91,6 +92,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
                 raise HomeAssistantError(str(err)) from err
             return {"results": results}
 
+        async def add_page_state(call: ServiceCall) -> ServiceResponse:
+            try:
+                state = await _client(hass).async_add_page_state()
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            return {"add_form": state}
+
         async def rename_reservations(call: ServiceCall) -> ServiceResponse:
             try:
                 results = await _client(hass).async_rename_reservations(
@@ -105,6 +113,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
         )
         hass.services.async_register(
             DOMAIN, SERVICE_LIST_UNRESERVED, list_unreserved, supports_response=SupportsResponse.ONLY
+        )
+        hass.services.async_register(
+            DOMAIN, SERVICE_ADD_PAGE_STATE, add_page_state, supports_response=SupportsResponse.ONLY
         )
         hass.services.async_register(
             DOMAIN,

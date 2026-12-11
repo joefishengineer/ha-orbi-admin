@@ -19,3 +19,4 @@ rename_reservations:
       default: false
       selector:
         boolean:
+add_page_state:

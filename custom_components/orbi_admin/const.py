@@ -23,3 +23,4 @@ PAGE_WIRELESS_ADV = "WLG_adv_qca.htm"
 
 # How long a 5G pairing switch stays off before it turns itself back on.
 RESTORE_AFTER = timedelta(minutes=10)
+SERVICE_ADD_PAGE_STATE = "add_page_state"

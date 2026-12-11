@@ -31,7 +31,7 @@
     },
     "add_reservations": {
       "name": "Add address reservations",
-      "description": "Reserve addresses for one or more devices, then confirm each one in the table. The router may drop the internet briefly while it applies the change.",
+      "description": "Reserve addresses one device at a time. After each one, checks that every existing reservation is still there and stops at the first problem. The router may drop the internet briefly while it applies each change.",
       "fields": {
         "devices": {
           "name": "Devices",
@@ -52,6 +52,10 @@
           "description": "Open the edit page for the first device and report what it shows. Nothing is saved."
         }
       }
+    },
+    "add_page_state": {
+      "name": "Read add page state",
+      "description": "Read-only: open the add-reservation page the way the browser does and return its form fields (to check it is in add mode, not edit mode). Changes nothing."
     }
   }
 }

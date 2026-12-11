@@ -357,11 +357,59 @@ class OrbiAdmin(_WirelessMixin):
         reserved = {r.mac for r in _rows_to_reservations(lan.rows)}
         return [r.as_dict() for r in _rows_to_reservations(page.rows) if r.mac not in reserved]
 
+    async def _open_add_page(self) -> _PageParser:
+        """Open the add page the way the browser does: press Add on LAN_lan.htm (posts lan.cgi).
+
+        Seen 2026-12-11: after an Edit (rename) on row 16, three later adds that loaded
+        LAN_reserv_add.htm directly each replaced the row at index 16 instead of adding.
+        Pressing Add first should reset the router's edit state.
+        """
+        lan = await self._get_page(PAGE_LAN, "Address Reservation")
+        form = next((f for f in lan.forms if "lan.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("LAN setup form not found")
+        data = _browser_fields(form)
+        data["buttonHit"] = "Add"
+        data["buttonValue"] = "Add"
+        data["Add"] = "Add"
+        reply = await self._request("POST", form.action, data=data)
+        if "logged in from another device" in reply:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
+        if "rsv_mac" in reply and "reserv.cgi" in reply:
+            return _parse(reply)
+        return await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
+
+    @staticmethod
+    def _add_form_state(page: _PageParser) -> dict:
+        """The add form's own fields (no device lists), for diagnostics."""
+        form = next((f for f in page.forms if "reserv.cgi" in f.action), None)
+        if form is None:
+            return {"form": "missing"}
+        vals = {n: v for n, _t, v, _c in form.inputs}
+        for k, v in _js_assignments(getattr(page, "raw", "")).items():
+            if k in vals and not vals[k]:
+                vals[k] = v
+        return {
+            k: v for k, v in vals.items()
+            if k not in ("reserved_ips", "reserved_macs", "reserved_devname") and v
+        }
+
+    async def async_add_page_state(self) -> dict:
+        """Read-only: open the add page via the Add button and report its form fields."""
+        async with self._lock:
+            page = await self._open_add_page()
+        return self._add_form_state(page)
+
     async def _async_add_one(self, mac: str, ip: str, name: str) -> None:
-        page = await self._get_page(PAGE_RESERV_ADD, "rsv_mac")
+        page = await self._open_add_page()
         form = next((f for f in page.forms if "reserv.cgi" in f.action), None)
         if form is None:
             raise OrbiBusyError("Reservation form not found on the add page")
+        state = self._add_form_state(page)
+        if state.get("rsv_mode", "add") != "add" or state.get("orig_rsv_mac"):
+            raise OrbiError(f"Add page opened in edit mode {state}; nothing was changed")
 
         data: dict[str, str] = {}
         for name_, type_, value, checked in form.inputs:
@@ -446,26 +494,38 @@ class OrbiAdmin(_WirelessMixin):
                     to_add.append((mac, ip, name))
                     results.append({**entry, "status": "pending"})
 
+            # One at a time; after each, every row that was there before must still be there.
+            # Stop at the first problem (seen 2026-12-11: adds replaced existing rows).
+            keep = {r.mac: r for r in existing}
+            stopped = ""
             for mac, ip, name in to_add:
+                res = next(r for r in results if r["mac"] == mac and r["status"] == "pending")
+                if stopped:
+                    res.update(status="skipped", detail=f"not sent: {stopped}")
+                    continue
                 try:
                     await self._async_add_one(mac, ip, name)
                 except OrbiError as err:
-                    for r in results:
-                        if r["mac"] == mac and r["status"] == "pending":
-                            r.update(status="error", detail=str(err))
-
-            if to_add:
+                    res.update(status="error", detail=str(err))
+                    stopped = "an earlier device failed"
+                    continue
                 await asyncio.sleep(5)
                 after = _rows_to_reservations((await self._get_page(PAGE_LAN, "Address Reservation")).rows)
                 after_by_mac = {r.mac: r for r in after}
-                for r in results:
-                    if r["status"] != "pending":
-                        continue
-                    got = after_by_mac.get(r["mac"])
-                    if got and got.ip == r["ip"]:
-                        r.update(status="added", detail="confirmed in reservation table")
-                    else:
-                        r.update(status="error", detail="router accepted the request but the reservation is not in the table")
+                lost = [f"{r.ip} {r.name} {r.mac}" for m, r in keep.items() if m not in after_by_mac]
+                got = after_by_mac.get(mac)
+                if got and got.ip == ip:
+                    res.update(status="added", detail="confirmed in reservation table")
+                    keep[mac] = got
+                else:
+                    res.update(status="error", detail="router accepted the request but the reservation is not in the table")
+                    stopped = "an earlier device failed"
+                if lost:
+                    res["lost_rows"] = lost
+                    res["detail"] += f"; EXISTING ROWS LOST: {lost}"
+                    stopped = "existing rows were lost"
+                    for m in [m for m in keep if m not in after_by_mac]:
+                        keep.pop(m)
         return results
 
     # ---- Rename (edit) existing reservations -------------------------------------------
