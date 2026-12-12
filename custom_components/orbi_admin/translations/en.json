@@ -56,6 +56,10 @@
     "add_page_state": {
       "name": "Read add page state",
       "description": "Read-only: open the add-reservation page the way the browser does and return its form fields (to check it is in add mode, not edit mode). Changes nothing."
+    },
+    "backup_config": {
+      "name": "Back up router settings",
+      "description": "Read-only: download the router's settings backup (Advanced > Administration > Backup Settings) and save it in /config/orbi_backups/. Never restores or changes anything."
     }
   }
 }

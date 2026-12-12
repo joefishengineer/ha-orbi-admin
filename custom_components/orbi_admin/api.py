@@ -13,6 +13,7 @@ import logging
 import aiohttp
 
 from .const import (
+    PAGE_BACKUP,
     MAX_NAME_LEN,
     PAGE_LAN,
     PAGE_RESERV_ADD,
@@ -732,3 +733,59 @@ class OrbiAdmin(_WirelessMixin):
                     r.update(status="not_run", detail="stopped after an earlier error" if not dry_run else "dry run covers the first device only")
         return results
 
+
+
+    # ------------------------------------------------------------------
+    # Advanced -> Administration -> Backup Settings (BAK_backup.htm)
+    # READ ONLY. backup.cgi on this page also RESTORES a config, so this code never
+    # POSTs anything here: it reads the page, finds the .cfg download link the
+    # "Back Up" button opens, and GETs that file.
+
+    async def _request_bytes(self, path: str) -> tuple[int, str, bytes]:
+        url = self._base + path.lstrip("/")
+        for attempt in (1, 2):
+            try:
+                async with self._session.get(
+                    url, auth=self._auth, timeout=aiohttp.ClientTimeout(total=150), allow_redirects=True
+                ) as resp:
+                    if resp.status == 401 and attempt == 1:
+                        await asyncio.sleep(1)
+                        continue
+                    return resp.status, resp.headers.get("Content-Type", ""), await resp.read()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                raise OrbiError(f"Could not reach the router: {err}") from err
+        raise OrbiAuthError("Router rejected the username or password")
+
+    async def async_backup_config(self) -> dict:
+        """Download the router's config backup. Returns {"data": bytes, "source": path} or {"hints": [...]}."""
+        async with self._lock:
+            html = await self._request("GET", PAGE_BACKUP)
+            if "logged in from another device" in html:
+                raise OrbiBusyError(
+                    "Another device is signed in to the router admin page; sign out there and try again"
+                )
+            if "backup.cgi" not in html:
+                raise OrbiBusyError(f"Router did not return {PAGE_BACKUP} (another admin may be signed in)")
+            candidates: list[str] = []
+            for m in re.finditer(r"""["']([^"'\s<>]+\.cfg)["']""", html):
+                if m.group(1) not in candidates:
+                    candidates.append(m.group(1))
+            for m in re.finditer(r"""["'](NETGEAR_)["']\s*\+\s*["']?([A-Za-z0-9_-]+)["']?\s*\+\s*["'](\.cfg)["']""", html):
+                c = m.group(1) + m.group(2) + m.group(3)
+                if c not in candidates:
+                    candidates.append(c)
+            for c in ("NETGEAR_RBR750.cfg", "NETGEAR_Orbi.cfg"):
+                if c not in candidates:
+                    candidates.append(c)
+            tried = []
+            for path in candidates:
+                status, ctype, body = await self._request_bytes(path)
+                looks_html = body[:200].lstrip().lower().startswith((b"<", b"<!doctype"))
+                tried.append({"path": path, "status": status, "type": ctype, "bytes": len(body)})
+                if status == 200 and len(body) >= 1000 and not looks_html:
+                    return {"data": body, "source": path, "tried": tried}
+        hints = [
+            html[max(0, m.start() - 200): m.end() + 200]
+            for m in re.finditer(r"(?i)cfg|back ?up\(|click_bak|location\.href", html)
+        ][:8]
+        return {"tried": tried, "hints": hints}

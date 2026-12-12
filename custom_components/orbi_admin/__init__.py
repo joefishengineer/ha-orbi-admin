@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+from datetime import datetime
+
 import aiohttp
 
 import voluptuous as vol
@@ -20,6 +24,7 @@ from .const import (
     SERVICE_LIST_RESERVATIONS,
     SERVICE_LIST_UNRESERVED,
     SERVICE_ADD_PAGE_STATE,
+    SERVICE_BACKUP_CONFIG,
     SERVICE_RENAME_RESERVATIONS,
 )
 
@@ -113,6 +118,37 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
         )
         hass.services.async_register(
             DOMAIN, SERVICE_LIST_UNRESERVED, list_unreserved, supports_response=SupportsResponse.ONLY
+        )
+        async def backup_config(call: ServiceCall) -> ServiceResponse:
+            """Read-only: save the router config backup under /config/orbi_backups/."""
+            try:
+                res = await _client(hass).async_backup_config()
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+            if "data" not in res:
+                return {"saved": False, "tried": res["tried"], "hints": res["hints"]}
+            data = res["data"]
+            folder = hass.config.path("orbi_backups")
+            name = f"orbi_RBR750_{datetime.now().strftime('%Y%m%d_%H%M%S')}.cfg"
+            path = os.path.join(folder, name)
+
+            def _write() -> None:
+                os.makedirs(folder, exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(data)
+
+            await hass.async_add_executor_job(_write)
+            return {
+                "saved": True,
+                "file": path,
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "source": res["source"],
+                "tried": res["tried"],
+            }
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_BACKUP_CONFIG, backup_config, supports_response=SupportsResponse.ONLY
         )
         hass.services.async_register(
             DOMAIN, SERVICE_ADD_PAGE_STATE, add_page_state, supports_response=SupportsResponse.ONLY
