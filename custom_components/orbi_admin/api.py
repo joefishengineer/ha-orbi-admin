@@ -327,7 +327,7 @@ class _AccessControlMixin:
         async with self._lock:
             html, _page, form = await self._acl_page()
         out = self._acl_summary(html, form)
-        keys = ("enable_access_control", "access_all_setting", "rule_status_org", "buttonHit", "buttonValue", "enable_acl", "access_all")
+        keys = ("enable_access_control", "access_all_setting", "rule_status_org", "buttonHit", "buttonValue", "enable_acl", "access_all", "rule_settings", "submit(")
         snippets: list[str] = []
         for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.S | re.I):
             body = m.group(1)
@@ -338,7 +338,13 @@ class _AccessControlMixin:
                     snippets.append(fn[:2500])
         out["script_functions"] = snippets
         # Where the save logic lives: button handlers on the page and the script files it loads.
-        out["handlers"] = sorted(set(re.findall(r"on[Cc]lick\s*=\s*[\"']([^\"']{1,200})[\"']", html)))[:30]
+        handlers = re.findall(r'on[Cc]lick\s*=\s*"([^"]{1,300})"', html) + re.findall(r"on[Cc]lick\s*=\s*'([^']{1,300})'", html)
+        out["handlers"] = sorted(set(handlers))[:30]
+        # The tags around each button handler (Apply / Cancel), so the exact post can be rebuilt.
+        out["button_tags"] = [
+            html[html.rfind("<", 0, m.start()): html.find(">", m.end()) + 1][:600]
+            for m in re.finditer(r"buttonClick\(", html)
+        ][:8]
         out["form_tag"] = (re.search(r"<form[^>]*access_control\.cgi[^>]*>", html) or [""])[0][:400]
         srcs = re.findall(r"<script[^>]+src\s*=\s*[\"']([^\"']+)[\"']", html, re.I)
         out["script_files"] = srcs
