@@ -13,6 +13,7 @@ import logging
 import aiohttp
 
 from .const import (
+    PAGE_ACCESS_CONTROL,
     PAGE_BACKUP,
     MAX_NAME_LEN,
     PAGE_LAN,
@@ -281,7 +282,96 @@ class _WirelessMixin:
             await self._request("POST", form.action, data=data)
 
 
-class OrbiAdmin(_WirelessMixin):
+class _AccessControlMixin:
+    """Advanced -> Security -> Access Control (DEV_control.htm -> access_control.cgi).
+
+    The page's script fills hidden fields (enable_access_control, access_all_setting,
+    buttonHit, ...) before it submits, so the exact values to post are read from the
+    page first (access_control_state) and then passed in to set_access_control.
+    """
+
+    _HIDE = ("pass", "pwd", "user")
+
+    async def _acl_page(self) -> tuple[str, "_PageParser", _Form]:
+        html = await self._request("GET", PAGE_ACCESS_CONTROL)
+        if "logged in from another device" in html:
+            raise OrbiBusyError(
+                "Another device is signed in to the router admin page; sign out there and try again"
+            )
+        if "enable_acl" not in html:
+            raise OrbiBusyError(f"Router did not return {PAGE_ACCESS_CONTROL} (another admin may be signed in)")
+        page = _parse(html)
+        form = next((f for f in page.forms if "access_control.cgi" in f.action), None)
+        if form is None:
+            raise OrbiBusyError("Access Control form not found")
+        return html, page, form
+
+    def _acl_summary(self, html: str, form: _Form) -> dict:
+        def shown(n: str, v: str) -> str:
+            return "***" if any(h in n.lower() for h in self._HIDE) else v
+
+        rows = [(n, v, c) for n, t, v, c in form.inputs if n == "checkbox"]
+        return {
+            "action": form.action,
+            "enable_acl_checked": any(n == "enable_acl" and c for n, _t, _v, c in form.inputs),
+            "access_all": [(v, c) for n, t, v, c in form.inputs if n == "access_all"],
+            "hidden": {n: shown(n, v) for n, t, v, _c in form.inputs if t == "hidden"},
+            "fields": sorted({n for n, _t, _v, _c in form.inputs}),
+            "device_rows": len(rows),
+            "device_rows_checked": sum(1 for r in rows if r[2]),
+            "would_post": {n: shown(n, v) for n, v in _browser_fields(form).items()},
+        }
+
+    async def async_access_control_state(self) -> dict:
+        """READ ONLY: current Access Control settings plus the page script that builds the post."""
+        async with self._lock:
+            html, _page, form = await self._acl_page()
+        out = self._acl_summary(html, form)
+        keys = ("enable_access_control", "access_all_setting", "rule_status_org", "buttonHit", "buttonValue", "enable_acl", "access_all")
+        snippets: list[str] = []
+        for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.S | re.I):
+            body = m.group(1)
+            for fm in re.finditer(r"function\s+\w+\s*\([^)]*\)\s*\{", body):
+                end = body.find("\nfunction", fm.end())
+                fn = body[fm.start(): end if end != -1 else fm.start() + 2500]
+                if any(k in fn for k in keys) and len(snippets) < 10:
+                    snippets.append(fn[:2500])
+        out["script_functions"] = snippets
+        return out
+
+    async def async_set_access_control(self, fields: dict, dry_run: bool = True) -> dict:
+        """Post the Access Control form as loaded, with `fields` changed (value None = leave out).
+
+        Refuses names the form does not have, and refuses if any device row is
+        pre-checked (a browser would send several values under one name).
+        """
+        async with self._lock:
+            html, _page, form = await self._acl_page()
+            before = self._acl_summary(html, form)
+            if before["device_rows_checked"]:
+                raise OrbiError("Device rows are pre-checked on the page; nothing was changed")
+            names = {n for n, _t, _v, _c in form.inputs}
+            unknown = [k for k in fields if k not in names]
+            if unknown:
+                raise OrbiError(f"Access Control form has no field(s) {unknown}; nothing was changed")
+            data = _browser_fields(form)
+            data.pop("checkbox", None)
+            for k, v in fields.items():
+                if v is None:
+                    data.pop(k, None)
+                else:
+                    data[k] = str(v)
+            if dry_run:
+                masked = {k: ("***" if any(h in k.lower() for h in self._HIDE) else v) for k, v in data.items()}
+                return {"dry_run": True, "before": before, "post": masked}
+            _LOGGER.info("Orbi: posting Access Control form with %s", sorted(fields))
+            await self._request("POST", form.action, data=data)
+            await asyncio.sleep(20)
+            html2, _p2, form2 = await self._acl_page()
+            return {"dry_run": False, "before": before, "after": self._acl_summary(html2, form2)}
+
+
+class OrbiAdmin(_WirelessMixin, _AccessControlMixin):
     """Async client for the Orbi admin pages, using HTTP basic sign-in."""
 
     def __init__(self, session: aiohttp.ClientSession, host: str, username: str, password: str) -> None:

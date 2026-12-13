@@ -60,6 +60,24 @@
     "backup_config": {
       "name": "Back up router settings",
       "description": "Read-only: download the router's settings backup (Advanced > Administration > Backup Settings) and save it in /config/orbi_backups/. Never restores or changes anything."
+    },
+    "access_control_state": {
+      "name": "Access Control state",
+      "description": "Read only. Shows the router's Access Control settings and the page script that builds a save."
+    },
+    "set_access_control": {
+      "name": "Set Access Control",
+      "description": "Saves the Access Control form with the given fields changed. Dry run by default (shows what would be sent).",
+      "fields": {
+        "fields": {
+          "name": "Fields",
+          "description": "Form fields to change, e.g. {\"enable_acl\": \"1\", \"access_all\": \"allow_all\"}. null leaves a field out."
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Only show what would be sent."
+        }
+      }
     }
   }
 }

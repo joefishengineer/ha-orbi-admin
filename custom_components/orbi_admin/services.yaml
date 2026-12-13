@@ -21,3 +21,16 @@ rename_reservations:
         boolean:
 add_page_state:
 backup_config:
+access_control_state:
+set_access_control:
+  fields:
+    fields:
+      required: true
+      example: '{"enable_acl": "1", "access_all": "allow_all"}'
+      selector:
+        object:
+    dry_run:
+      required: false
+      default: true
+      selector:
+        boolean:

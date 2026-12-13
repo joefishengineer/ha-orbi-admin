@@ -25,6 +25,8 @@ from .const import (
     SERVICE_LIST_UNRESERVED,
     SERVICE_ADD_PAGE_STATE,
     SERVICE_BACKUP_CONFIG,
+    SERVICE_ACCESS_CONTROL_STATE,
+    SERVICE_SET_ACCESS_CONTROL,
     SERVICE_RENAME_RESERVATIONS,
 )
 
@@ -42,6 +44,13 @@ ADD_SCHEMA = vol.Schema(
                 )
             ],
         )
+    }
+)
+
+ACL_SCHEMA = vol.Schema(
+    {
+        vol.Required("fields"): vol.Schema({cv.string: vol.Any(None, cv.string, int)}),
+        vol.Optional("dry_run", default=True): cv.boolean,
     }
 )
 
@@ -152,6 +161,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
         )
         hass.services.async_register(
             DOMAIN, SERVICE_ADD_PAGE_STATE, add_page_state, supports_response=SupportsResponse.ONLY
+        )
+
+        async def access_control_state(call: ServiceCall) -> ServiceResponse:
+            """Read-only: Access Control settings and the page script."""
+            try:
+                return await _client(hass).async_access_control_state()
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+
+        async def set_access_control(call: ServiceCall) -> ServiceResponse:
+            """Post the Access Control form with the given fields (dry_run by default)."""
+            try:
+                return await _client(hass).async_set_access_control(
+                    dict(call.data["fields"]), call.data["dry_run"]
+                )
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_ACCESS_CONTROL_STATE, access_control_state, supports_response=SupportsResponse.ONLY
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SET_ACCESS_CONTROL,
+            set_access_control,
+            schema=ACL_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
         )
         hass.services.async_register(
             DOMAIN,

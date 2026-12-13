@@ -26,3 +26,6 @@ RESTORE_AFTER = timedelta(minutes=10)
 SERVICE_ADD_PAGE_STATE = "add_page_state"
 SERVICE_BACKUP_CONFIG = "backup_config"
 PAGE_BACKUP = "BAK_backup.htm"
+SERVICE_ACCESS_CONTROL_STATE = "access_control_state"
+SERVICE_SET_ACCESS_CONTROL = "set_access_control"
+PAGE_ACCESS_CONTROL = "DEV_control.htm"
