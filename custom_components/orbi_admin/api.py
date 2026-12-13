@@ -314,6 +314,7 @@ class _AccessControlMixin:
         return {
             "action": form.action,
             "enable_acl_checked": any(n == "enable_acl" and c for n, _t, _v, c in form.inputs),
+            "enable_acl_value": next((v for n, _t, v, _c in form.inputs if n == "enable_acl"), None),
             "access_all": [(v, c) for n, t, v, c in form.inputs if n == "access_all"],
             "hidden": {n: shown(n, v) for n, t, v, _c in form.inputs if t == "hidden"},
             "fields": sorted({n for n, _t, _v, _c in form.inputs}),
@@ -374,7 +375,28 @@ class _AccessControlMixin:
                 snippets.append(html[m.start(): end if end != -1 else m.start() + 3000][:3000])
         return out
 
-    async def async_set_access_control(self, fields: dict, dry_run: bool = True) -> dict:
+    @staticmethod
+    def _acl_rule_settings(html: str, rows: int) -> tuple[str, dict]:
+        """Rebuild what the page's checkData() puts in rule_settings when Apply is pressed:
+        "<rows>:" then "<MAC>:1:" (allowed) or "<MAC>:0:" (blocked) for each listed device,
+        keeping every device's current status (from its rule_status_org field)."""
+        macs = re.findall(r"<span[^>]*\bname=[\"']rule_mac[\"'][^>]*>\s*([^<]*?)\s*</span>", html, re.I)
+        org: list[str] = []
+        for tag in re.findall(r"<input[^>]*\bname=[\"']rule_status_org[\"'][^>]*>", html, re.I):
+            m = re.search(r"\bvalue=[\"']([^\"']*)[\"']", tag, re.I)
+            org.append(m.group(1) if m else "")
+        if rows == 0 or len(macs) < rows or len(org) < rows:
+            raise OrbiError(
+                f"Device list did not line up (rows {rows}, MACs {len(macs)}, statuses {len(org)}); nothing was changed"
+            )
+        macs, org = macs[:rows], org[:rows]
+        bad = [m for m in macs if not MAC_RE.match(m.upper())]
+        if bad or any(s not in ("allow", "block") for s in org):
+            raise OrbiError(f"Unexpected device list values {bad[:3]} / {sorted(set(org))}; nothing was changed")
+        rule = f"{rows}:" + "".join(f"{m}:{'1' if s == 'allow' else '0'}:" for m, s in zip(macs, org))
+        return rule, {"devices": rows, "allowed": org.count("allow"), "blocked": org.count("block")}
+
+    async def async_set_access_control(self, fields: dict, dry_run: bool = True, apply_rules: bool = False) -> dict:
         """Post the Access Control form as loaded, with `fields` changed (value None = leave out).
 
         Refuses names the form does not have, and refuses if any device row is
@@ -396,14 +418,30 @@ class _AccessControlMixin:
                     data.pop(k, None)
                 else:
                     data[k] = str(v)
+            rules = None
+            if apply_rules:
+                # Same as the page's Apply button: buttonClick(this,'Apply') then checkData().
+                data["rule_settings"], rules = self._acl_rule_settings(html, before["device_rows"])
+                data["buttonHit"] = "Apply"
+                data["buttonValue"] = "Apply"
+                data["Apply"] = "Apply"
             if dry_run:
                 masked = {k: ("***" if any(h in k.lower() for h in self._HIDE) else v) for k, v in data.items()}
-                return {"dry_run": True, "before": before, "post": masked}
+                return {"dry_run": True, "before": before, "rules": rules, "post": masked}
             _LOGGER.info("Orbi: posting Access Control form with %s", sorted(fields))
             await self._request("POST", form.action, data=data)
             await asyncio.sleep(20)
             html2, _p2, form2 = await self._acl_page()
-            return {"dry_run": False, "before": before, "after": self._acl_summary(html2, form2)}
+            after_rules = None
+            if apply_rules:
+                _r, after_rules = self._acl_rule_settings(html2, self._acl_summary(html2, form2)["device_rows"])
+            return {
+                "dry_run": False,
+                "before": before,
+                "rules": rules,
+                "after": self._acl_summary(html2, form2),
+                "after_rules": after_rules,
+            }
 
 
 class OrbiAdmin(_WirelessMixin, _AccessControlMixin):

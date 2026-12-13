@@ -76,6 +76,10 @@
         "dry_run": {
           "name": "Dry run",
           "description": "Only show what would be sent."
+        },
+        "apply_rules": {
+          "name": "Send like Apply",
+          "description": "Send the page's Apply button and every listed device's current allow/block status, as the browser does."
         }
       }
     }

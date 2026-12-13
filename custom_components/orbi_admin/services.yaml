@@ -34,3 +34,8 @@ set_access_control:
       default: true
       selector:
         boolean:
+    apply_rules:
+      required: false
+      default: false
+      selector:
+        boolean:

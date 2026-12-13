@@ -51,6 +51,7 @@ ACL_SCHEMA = vol.Schema(
     {
         vol.Required("fields"): vol.Schema({cv.string: vol.Any(None, cv.string, int)}),
         vol.Optional("dry_run", default=True): cv.boolean,
+        vol.Optional("apply_rules", default=False): cv.boolean,
     }
 )
 
@@ -174,7 +175,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
             """Post the Access Control form with the given fields (dry_run by default)."""
             try:
                 return await _client(hass).async_set_access_control(
-                    dict(call.data["fields"]), call.data["dry_run"]
+                    dict(call.data["fields"]), call.data["dry_run"], call.data["apply_rules"]
                 )
             except OrbiError as err:
                 raise HomeAssistantError(str(err)) from err
