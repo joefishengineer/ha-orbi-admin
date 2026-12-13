@@ -5,27 +5,23 @@
   Wi-Fi 5; it does not turn the 5 GHz radio off. Kept so it can be tested side by side.
 - "5G Name Broadcast" ticks/unticks Advanced -> Wireless -> 5 GHz Enable SSID Broadcast.
 
-Turning either one off starts a 10-minute timer that turns it back on, unless it is
-turned back on first. If HA starts up and finds one off, the same timer starts, so
-5 GHz never stays off by accident. The router is only read at startup and after a
+Turning one back on after pairing is done by an HA automation (v0.1.18 removed the
+built-in 10-minute timer so the two never both save). The router is only read at startup and after a
 change (no polling), so it does not fight a browser that is signed in to the router.
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
 import logging
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
-from homeassistant.util import dt as dt_util
 
 from .api import OrbiAdmin, OrbiError
-from .const import DOMAIN, RESTORE_AFTER
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,12 +59,6 @@ class OrbiFiveGSwitch(SwitchEntity):
             "model": "Orbi router admin pages",
         }
         self._attr_is_on: bool | None = None
-        self._cancel_restore: CALLBACK_TYPE | None = None
-        self._restore_at: datetime | None = None
-
-    @property
-    def extra_state_attributes(self) -> dict:
-        return {"turns_back_on_at": self._restore_at.isoformat() if self._restore_at else None}
 
     async def _read(self) -> bool:
         if self._kind == KIND_RADIO:
@@ -93,36 +83,7 @@ class OrbiFiveGSwitch(SwitchEntity):
             _LOGGER.warning("Orbi Admin: could not read %s at startup: %s", self._attr_name, err)
             self._attr_available = False
         if self._attr_is_on is False:
-            _LOGGER.warning("Orbi Admin: %s found off at startup; it will turn back on in %s", self._attr_name, RESTORE_AFTER)
-            self._start_restore_timer()
-        self.async_write_ha_state()
-
-    async def async_will_remove_from_hass(self) -> None:
-        self._cancel_timer()
-
-    @callback
-    def _cancel_timer(self) -> None:
-        if self._cancel_restore:
-            self._cancel_restore()
-        self._cancel_restore = None
-        self._restore_at = None
-
-    @callback
-    def _start_restore_timer(self) -> None:
-        self._cancel_timer()
-        self._restore_at = dt_util.utcnow() + RESTORE_AFTER
-        self._cancel_restore = async_call_later(self.hass, RESTORE_AFTER, self._restore_cb)
-
-    async def _restore_cb(self, _now) -> None:
-        self._cancel_restore = None
-        self._restore_at = None
-        _LOGGER.info("Orbi Admin: turning %s back on after %s", self._attr_name, RESTORE_AFTER)
-        try:
-            await self._set_and_confirm(True)
-        except HomeAssistantError as err:
-            _LOGGER.error("Orbi Admin: could not turn %s back on: %s; retrying in 2 minutes", self._attr_name, err)
-            self._restore_at = dt_util.utcnow() + timedelta(minutes=2)
-            self._cancel_restore = async_call_later(self.hass, timedelta(minutes=2), self._restore_cb)
+            _LOGGER.warning("Orbi Admin: %s found off at startup", self._attr_name)
         self.async_write_ha_state()
 
     async def _set_and_confirm(self, on: bool) -> None:
@@ -141,7 +102,6 @@ class OrbiFiveGSwitch(SwitchEntity):
             )
 
     async def async_turn_on(self, **kwargs) -> None:
-        self._cancel_timer()
         await self._set_and_confirm(True)
         self.async_write_ha_state()
 
@@ -149,7 +109,4 @@ class OrbiFiveGSwitch(SwitchEntity):
         try:
             await self._set_and_confirm(False)
         finally:
-            # Even if the read-back failed, make sure 5 GHz comes back.
-            if self._attr_is_on is not True:
-                self._start_restore_timer()
             self.async_write_ha_state()
