@@ -23,6 +23,9 @@ PAGE_WIRELESS_ADV = "WLG_adv_qca.htm"
 
 # How long a 5G pairing switch stays off before it turns itself back on.
 RESTORE_AFTER = timedelta(minutes=10)
+
+# Sent after reservations change, so the Reserved Addresses sensor re-reads the table.
+SIGNAL_RESERVATIONS_CHANGED = "orbi_admin_reservations_changed"
 SERVICE_ADD_PAGE_STATE = "add_page_state"
 SERVICE_BACKUP_CONFIG = "backup_config"
 PAGE_BACKUP = "BAK_backup.htm"

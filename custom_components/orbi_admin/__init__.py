@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .api import OrbiAdmin, OrbiError
 from .const import (
@@ -28,6 +29,7 @@ from .const import (
     SERVICE_ACCESS_CONTROL_STATE,
     SERVICE_SET_ACCESS_CONTROL,
     SERVICE_RENAME_RESERVATIONS,
+    SIGNAL_RESERVATIONS_CHANGED,
 )
 
 ADD_SCHEMA = vol.Schema(
@@ -65,7 +67,7 @@ RENAME_SCHEMA = vol.Schema(
     }
 )
 
-PLATFORMS = [Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
 
 type OrbiConfigEntry = ConfigEntry[OrbiAdmin]
 
@@ -105,6 +107,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
                 results = await _client(hass).async_add_reservations(call.data["devices"])
             except OrbiError as err:
                 raise HomeAssistantError(str(err)) from err
+            finally:
+                async_dispatcher_send(hass, SIGNAL_RESERVATIONS_CHANGED)
             return {"results": results}
 
         async def add_page_state(call: ServiceCall) -> ServiceResponse:
@@ -121,6 +125,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
                 )
             except OrbiError as err:
                 raise HomeAssistantError(str(err)) from err
+            finally:
+                async_dispatcher_send(hass, SIGNAL_RESERVATIONS_CHANGED)
             return {"results": results}
 
         hass.services.async_register(
