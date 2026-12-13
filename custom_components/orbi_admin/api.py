@@ -337,6 +337,35 @@ class _AccessControlMixin:
                 if any(k in fn for k in keys) and len(snippets) < 10:
                     snippets.append(fn[:2500])
         out["script_functions"] = snippets
+        # Where the save logic lives: button handlers on the page and the script files it loads.
+        out["handlers"] = sorted(set(re.findall(r"on[Cc]lick\s*=\s*[\"']([^\"']{1,200})[\"']", html)))[:30]
+        out["form_tag"] = (re.search(r"<form[^>]*access_control\.cgi[^>]*>", html) or [""])[0][:400]
+        srcs = re.findall(r"<script[^>]+src\s*=\s*[\"']([^\"']+)[\"']", html, re.I)
+        out["script_files"] = srcs
+        names = set(re.findall(r"(\w+)\s*\(", " ".join(out["handlers"]) + out["form_tag"]))
+        found: list[str] = []
+        for src in srcs[:12]:
+            if src.startswith("http") or ".." in src:
+                continue
+            try:
+                async with self._lock:
+                    js = await self._request("GET", src.split("?")[0])
+            except OrbiError:
+                continue
+            for fm in re.finditer(r"function\s+(\w+)\s*\([^)]*\)\s*\{", js):
+                end = js.find("\nfunction", fm.end())
+                body = js[fm.start(): end if end != -1 else fm.start() + 3000][:3000]
+                if fm.group(1) in names or any(k in body for k in ("access_control", "rule_settings", "access_all_setting")):
+                    found.append(src + ": " + body)
+                if len(found) >= 8:
+                    break
+        out["file_functions"] = found
+        # Inline functions named by the handlers that the key search missed.
+        for n in names:
+            m = re.search(r"function\s+" + re.escape(n) + r"\s*\([^)]*\)\s*\{", html)
+            if m and not any(s.startswith(m.group(0)) for s in snippets):
+                end = html.find("\nfunction", m.end())
+                snippets.append(html[m.start(): end if end != -1 else m.start() + 3000][:3000])
         return out
 
     async def async_set_access_control(self, fields: dict, dry_run: bool = True) -> dict:
