@@ -32,3 +32,7 @@ PAGE_BACKUP = "BAK_backup.htm"
 SERVICE_ACCESS_CONTROL_STATE = "access_control_state"
 SERVICE_SET_ACCESS_CONTROL = "set_access_control"
 PAGE_ACCESS_CONTROL = "DEV_control.htm"
+SERVICE_GUEST_DEVICES = "guest_devices"
+PAGE_ATTACHED = "DEV_device.htm"
+# Read-only pages guest_devices may fetch (the Attached Devices page and its known variants).
+ATTACHED_PAGES = ("DEV_device.htm", "DEV_device_dev.htm", "DEV_device2.htm")

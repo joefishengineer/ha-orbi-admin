@@ -26,6 +26,7 @@ from .const import (
     SERVICE_LIST_UNRESERVED,
     SERVICE_ADD_PAGE_STATE,
     SERVICE_BACKUP_CONFIG,
+    SERVICE_GUEST_DEVICES,
     SERVICE_ACCESS_CONTROL_STATE,
     SERVICE_SET_ACCESS_CONTROL,
     SERVICE_RENAME_RESERVATIONS,
@@ -168,6 +169,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: OrbiConfigEntry) -> bool
         )
         hass.services.async_register(
             DOMAIN, SERVICE_ADD_PAGE_STATE, add_page_state, supports_response=SupportsResponse.ONLY
+        )
+
+        async def guest_devices(call: ServiceCall) -> ServiceResponse:
+            """Read-only: devices on the Orbi's Attached Devices page, guest (192.168.2.x) split out."""
+            try:
+                return await _client(hass).async_guest_devices(call.data.get("page"))
+            except OrbiError as err:
+                raise HomeAssistantError(str(err)) from err
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_GUEST_DEVICES, guest_devices, supports_response=SupportsResponse.ONLY
         )
 
         async def access_control_state(call: ServiceCall) -> ServiceResponse:

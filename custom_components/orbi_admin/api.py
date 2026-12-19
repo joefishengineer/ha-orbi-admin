@@ -13,6 +13,7 @@ import logging
 import aiohttp
 
 from .const import (
+    ATTACHED_PAGES,
     PAGE_ACCESS_CONTROL,
     PAGE_BACKUP,
     MAX_NAME_LEN,
@@ -444,7 +445,60 @@ class _AccessControlMixin:
             }
 
 
-class OrbiAdmin(_WirelessMixin, _AccessControlMixin):
+class _AttachedMixin:
+    """Read-only: the Attached Devices page (shows guest-network clients too)."""
+
+    async def async_guest_devices(self, page: str | None = None) -> dict:
+        """GET the Attached Devices page and pull out every row with an IP and MAC.
+
+        Never POSTs. Guest clients are the rows on 192.168.2.x. If no rows parse,
+        returns text hints from the page so the parser can be fixed from real output.
+        """
+        pages = (page,) if page in ATTACHED_PAGES else ATTACHED_PAGES
+        tried = []
+        async with self._lock:
+            for path in pages:
+                html = await self._request("GET", path)
+                if "logged in from another device" in html:
+                    raise OrbiBusyError(
+                        "Another device is signed in to the router admin page; sign out there and try again"
+                    )
+                parsed = _parse(html)
+                found: list[dict] = []
+                for row in parsed.rows:
+                    cells = [c for c in row if c != ""]
+                    ip = next((c for c in cells if IP_RE.match(c)), None)
+                    mac = next((c.upper() for c in cells if MAC_RE.match(c.upper())), None)
+                    if ip and mac:
+                        others = [c for c in cells if c != ip and c.upper() != mac and not c.isdigit()]
+                        found.append({"ip": ip, "mac": mac, "name": others[0] if others else "", "cells": cells})
+                # Some firmware builds put the table in a JS string/array instead of <tr> rows.
+                if not found:
+                    for m in re.finditer(
+                        r"((?:\d{1,3}\.){3}\d{1,3})[^A-Za-z0-9]{1,12}?([^<>\n]{0,40}?)[^0-9A-Fa-f]{1,12}?"
+                        r"((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})",
+                        html,
+                    ):
+                        found.append({"ip": m.group(1), "mac": m.group(3).upper(), "name": m.group(2).strip(), "cells": []})
+                tried.append({"path": path, "bytes": len(html), "title": parsed.title.strip(), "rows": len(found)})
+                if found:
+                    guests = [d for d in found if d["ip"].startswith("192.168.2.")]
+                    return {
+                        "source": path,
+                        "total": len(found),
+                        "guest_count": len(guests),
+                        "guests": guests,
+                        "others": [{"ip": d["ip"], "mac": d["mac"], "name": d["name"]} for d in found if d not in guests],
+                        "tried": tried,
+                    }
+        hints = [
+            html[max(0, m.start() - 150): m.end() + 250]
+            for m in re.finditer(r"(?i)guest|attach|device_list|dev_name|\bip\b", html)
+        ][:10]
+        return {"source": None, "tried": tried, "hints": hints}
+
+
+class OrbiAdmin(_WirelessMixin, _AccessControlMixin, _AttachedMixin):
     """Async client for the Orbi admin pages, using HTTP basic sign-in."""
 
     def __init__(self, session: aiohttp.ClientSession, host: str, username: str, password: str) -> None:

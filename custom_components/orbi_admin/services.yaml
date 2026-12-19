@@ -39,3 +39,10 @@ set_access_control:
       default: false
       selector:
         boolean:
+guest_devices:
+  fields:
+    page:
+      required: false
+      example: DEV_device.htm
+      selector:
+        text:
